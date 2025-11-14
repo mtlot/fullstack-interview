@@ -1,0 +1,1090 @@
+#!markdown
+# .NET Interactive Notebook — 51 Full-Stack Q&A + 9 DevOps Practice Cells
+
+This notebook is a single `.dib` file designed for **VS Code + .NET Interactive**.  
+It contains **60 runnable C# cells** (51 Q&A + 9 DevOps).  
+
+**How to use**  
+1. Install [.NET 7 SDK] and VS Code.  
+2. Install the **.NET Interactive** extension.  
+3. Open this `.dib` file and run cells one-by-one.
+
+---
+
+#!csharp
+#r "nuget: Microsoft.Extensions.DependencyInjection, 7.0.5"
+#r "nuget: Microsoft.Extensions.Logging.Console, 7.0.5"
+#r "nuget: Microsoft.Data.Sqlite, 7.0.13"
+#r "nuget: Dapper, 2.0.123"
+
+using System;
+using System.Linq;
+using System.Collections.Generic;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Data.Sqlite;
+using Dapper;
+
+// ──────────────────────────────────────
+// Shared models & services (used by later cells)
+// ──────────────────────────────────────
+public class Employee
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = "";
+    public string Role { get; set; } = "";
+}
+
+public class EmployeeService
+{
+    private readonly SqliteConnection _connection;
+    public EmployeeService(SqliteConnection connection) => _connection = connection;
+
+    public IEnumerable<Employee> GetAll() => _connection.Query<Employee>("SELECT * FROM Employees");
+    public Employee GetById(int id) => _connection.QueryFirstOrDefault<Employee>("SELECT * FROM Employees WHERE Id = @Id", new { Id = id });
+    public void Add(Employee emp) => _connection.Execute("INSERT INTO Employees(Name, Role) VALUES(@Name, @Role)", emp);
+    public void Update(Employee emp) => _connection.Execute("UPDATE Employees SET Name=@Name, Role=@Role WHERE Id=@Id", emp);
+    public void Delete(int id) => _connection.Execute("DELETE FROM Employees WHERE Id=@Id", new { Id = id });
+}
+
+public class EmployeeApi
+{
+    private readonly EmployeeService _service;
+    private readonly ILogger<EmployeeApi> _logger;
+
+    public EmployeeApi(EmployeeService service, ILogger<EmployeeApi> logger)
+    {
+        _service = service;
+        _logger = logger;
+    }
+
+    public void ListEmployees()
+    {
+        var employees = _service.GetAll().ToList();
+        _logger.LogInformation("Listing employees:");
+        employees.ForEach(e => Console.WriteLine($"{e.Id}: {e.Name} - {e.Role}"));
+    }
+
+    public void AddEmployee(string name, string role)
+    {
+        _service.Add(new Employee { Name = name, Role = role });
+        _logger.LogInformation($"Added employee: {name} - {role}");
+    }
+
+    public void UpdateEmployee(int id, string name, string role)
+    {
+        var emp = _service.GetById(id);
+        if (emp == null) { _logger.LogWarning($"Employee Id {id} not found."); return; }
+        emp.Name = name; emp.Role = role;
+        _service.Update(emp);
+        _logger.LogInformation($"Updated employee Id {id}: {name} - {role}");
+    }
+
+    public void DeleteEmployee(int id)
+    {
+        var emp = _service.GetById(id);
+        if (emp == null) { _logger.LogWarning($"Employee Id {id} not found."); return; }
+        _service.Delete(id);
+        _logger.LogInformation($"Deleted employee Id {id}: {emp.Name} - {emp.Role}");
+    }
+}
+
+// ──────────────────────────────────────
+// Cell 1 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q1 — Difference between IEnumerable, IQueryable, and List
+
+Answer:
+- IEnumerable<T>: In-memory forward-only iteration. LINQ operators run on objects in memory.
+- IQueryable<T>: Represents a query that can be translated to an external provider (e.g., EF Core -> SQL). Supports deferred execution and expression trees.
+- List<T>: Concrete, materialized collection stored in memory, supports indexing and modification.
+
+Production note:
+Use IQueryable for DB queries so filtering occurs on DB server. Use IEnumerable when operating on in-memory collections.
+*/
+
+var inMem = new List<int> {1,2,3,4,5};
+IEnumerable<int> e = inMem.Where(x => x % 2 == 0);
+List<int> l = e.ToList();
+Console.WriteLine($"IEnumerable deferred: {string.Join(',', e)}");
+Console.WriteLine($"List materialized count: {l.Count}");
+
+// ──────────────────────────────────────
+// Cell 2 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q2 — How Garbage Collection (GC) works in .NET CLR
+
+Answer:
+- Managed heap + generations (0,1,2). Short-lived objects collected in Gen0. Large or long-lived promoted to Gen2.
+- GC performs mark-and-sweep and compaction, reclaims unreachable objects.
+
+Production note:
+Avoid large object allocations in tight loops; reuse buffers; dispose unmanaged resources.
+*/
+
+for (int i = 0; i < 1000; i++) { var arr = new byte[1024]; }
+Console.WriteLine($"Gen0 collections so far: {GC.CollectionCount(0)}");
+
+// ──────────────────────────────────────
+// Cell 3 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q3 — Equals() vs == in C#
+
+Answer:
+- ==: For reference types, compares reference equality (unless overloaded). For primitives, value.
+- Equals(): Virtual method that can be overridden for value equality.
+
+Production note:
+Override Equals and GetHashCode together when you need custom equality (e.g., dictionary keys).
+*/
+
+var a = "hello";
+var b = new string(new char[] {'h','e','l','l','o'});
+Console.WriteLine($"a == b: {a == b}");
+Console.WriteLine($"a.Equals(b): {a.Equals(b)}");
+
+// ──────────────────────────────────────
+// Cell 4 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q4 — async/await and performance
+
+Answer:
+- async/await enables asynchronous programming without blocking threads. For I/O-bound operations it frees thread pool threads while waiting.
+
+Production note:
+Use async for I/O-bound tasks; avoid async void except for event handlers.
+*/
+
+using System.Threading.Tasks;
+
+async Task<string> FakeIoWorkAsync()
+{
+    await Task.Delay(200);
+    return "done";
+}
+
+var t = FakeIoWorkAsync();
+Console.WriteLine("Doing other work while awaiting...");
+Console.WriteLine(await t);
+
+// ──────────────────────────────────────
+// Cell 5 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q5 — Dependency Injection (DI) in .NET Core
+
+Answer:
+- DI is a design pattern for decoupling. Register services (AddSingleton/AddScoped/AddTransient) and inject via constructor.
+
+Production note:
+Prefer constructor injection. Use scoped for per-request services in web apps.
+*/
+
+var sc = new ServiceCollection();
+sc.AddSingleton<ISomeDemo, SomeDemo>();
+var sp = sc.BuildServiceProvider();
+var demo = sp.GetRequiredService<ISomeDemo>();
+demo.Say();
+
+public interface ISomeDemo { void Say(); }
+public class SomeDemo : ISomeDemo { public void Say() => Console.WriteLine("Hello from DI demo"); }
+
+// ──────────────────────────────────────
+// Cell 6 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q6 — ref, out, in parameters
+
+Answer:
+- ref: Pass by reference. Variable must be initialized.
+- out: Pass by reference; must be assigned in method.
+- in: Read-only reference (C# 7.2+).
+*/
+
+void UseRef(ref int x) { x += 1; }
+void UseOut(out int x) { x = 5; }
+void UseIn(in int x) { /* cannot reassign */ }
+
+int v = 1;
+UseRef(ref v);
+Console.WriteLine($"ref result: {v}");
+UseOut(out int o);
+Console.WriteLine($"out result: {o}");
+UseIn(in v);
+
+// ──────────────────────────────────────
+// Cell 7 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q7 — Abstract class vs Interface
+
+Answer:
+- Abstract class: Can include fields, constructors, implementations.
+- Interface: Contract only (default impl allowed in modern C#), multiple inheritance.
+*/
+
+abstract class BaseA { public abstract void Do(); }
+interface IMy { void Do(); }
+class Impl : BaseA, IMy { public override void Do() => Console.WriteLine("Do()"); }
+
+new Impl().Do();
+
+// ──────────────────────────────────────
+// Cell 8 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q8 — Value types vs Reference types
+
+Answer:
+- Value types stored on stack (or inline), copied by value.
+- Reference types stored on heap; variables hold references.
+*/
+
+struct Point { public int X; public int Y; }
+var p1 = new Point { X = 1, Y = 2 };
+var p2 = p1; p2.X = 10;
+Console.WriteLine($"p1.X={p1.X} p2.X={p2.X}");
+
+// ──────────────────────────────────────
+// Cell 9 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q9 — ControllerBase vs Controller in ASP.NET Core
+
+Answer:
+- ControllerBase: API-only (no view support).
+- Controller: Includes view support (MVC).
+
+Production note:
+For Web APIs prefer ControllerBase.
+*/
+
+Console.WriteLine("Use ControllerBase for API-only controllers.");
+
+// ──────────────────────────────────────
+// Cell 10 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q10 — Global exception handling
+
+Answer:
+- Use middleware (UseExceptionHandler) or custom middleware / filters.
+
+Production note:
+Centralized handling ensures consistent responses.
+*/
+
+Console.WriteLine("Implement middleware that logs and returns friendly errors.");
+
+// ──────────────────────────────────────
+// Cell 11 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q11 — Middleware pipeline
+
+Answer:
+- Middleware invoked in order; each can call next and run before/after.
+*/
+
+Console.WriteLine("Pipeline: logging -> auth -> routing -> endpoints");
+
+// ──────────────────────────────────────
+// Cell 12 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q12 — JWT Authentication & Authorization
+
+Answer:
+- JWT is a signed token containing claims. Validate signature and claims on each request.
+
+Production note:
+Keep signing keys secret, short token lifetimes, use refresh tokens.
+*/
+
+Console.WriteLine("Validate issuer, audience, and signature.");
+
+// ──────────────────────────────────────
+// Cell 13 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q13 — Action Filters
+
+Answer:
+- Run before/after controller actions. Great for cross-cutting concerns.
+*/
+
+Console.WriteLine("E.g., validate model state, log action duration.");
+
+// ──────────────────────────────────────
+// Cell 14 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q14 — Microservices architecture
+
+Answer:
+- Independent services, small teams, HTTP/gRPC or messaging. Use containers & orchestration.
+*/
+
+Console.WriteLine("Use API gateway, service discovery, resiliency (retry, circuit breaker).");
+
+// ──────────────────────────────────────
+// Cell 15 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q15 — gRPC vs REST
+
+Answer:
+- gRPC: binary, fast, streaming; REST: JSON over HTTP, human-readable.
+*/
+
+Console.WriteLine("gRPC for performance & typed contracts; REST for broad interoperability.");
+
+// ──────────────────────────────────────
+// Cell 16 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q16 — Caching strategies
+
+Answer:
+- In-memory, distributed (Redis), response caching, output caching.
+*/
+
+Console.WriteLine("Use Redis for multi-instance apps.");
+
+// ──────────────────────────────────────
+// Cell 17 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q17 — SQL: 2nd highest salary
+
+Answer:
+SELECT MAX(Salary) FROM Employees WHERE Salary < (SELECT MAX(Salary) FROM Employees);
+*/
+
+Console.WriteLine("Watch for ties and NULLs. Use DENSE_RANK() if available.");
+
+// ──────────────────────────────────────
+// Cell 18 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q18 — Transactions in EF Core / SQL Server
+
+Answer:
+- Use BeginTransaction or TransactionScope for atomicity.
+*/
+
+Console.WriteLine("Wrap multiple updates that must be atomic.");
+
+// ──────────────────────────────────────
+// Cell 19 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q19 — Lazy vs Eager loading
+
+Answer:
+- Lazy: load on demand; Eager: Include() fetches immediately.
+
+Production note:
+Avoid N+1 query problems.
+*/
+
+Console.WriteLine("Prefer explicit eager loading when needed in one request.");
+
+// ──────────────────────────────────────
+// Cell 20 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q20 — Migrations in EF Core
+
+Answer:
+- Add-Migration, Update-Database. Keep in source control.
+*/
+
+Console.WriteLine("Keep migrations small and test in CI.");
+
+// ──────────────────────────────────────
+// Cell 21 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q21 — Stored Procedure vs Function
+
+Answer:
+- SP: actions, multiple result sets.
+- Function: returns value/table, side-effect free.
+*/
+
+Console.WriteLine("SP for complex logic; Function for reusable calculations.");
+
+// ──────────────────────────────────────
+// Cell 22 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q22 — ACID properties
+
+Answer:
+- Atomicity, Consistency, Isolation, Durability.
+*/
+
+Console.WriteLine("Consider eventual consistency for distributed systems.");
+
+// ──────────────────────────────────────
+// Cell 23 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q23 — Indexes
+
+Answer:
+- Speed lookups. Consider composite & covering indexes.
+*/
+
+Console.WriteLine("Add based on query patterns; measure impact.");
+
+// ──────────────────────────────────────
+// Cell 24 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q24 — DELETE vs TRUNCATE vs DROP
+
+Answer:
+- DELETE: row-by-row, logged, filterable.
+- TRUNCATE: fast, removes all, resets identity.
+- DROP: removes table.
+*/
+
+Console.WriteLine("Use TRUNCATE for quick full-table wipe.");
+
+// ──────────────────────────────────────
+// Cell 25 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q25 — Angular vs AngularJS
+
+Answer:
+- Angular (2+): TypeScript, components, RxJS.
+- AngularJS: older, scope-based.
+*/
+
+Console.WriteLine("Learn modern Angular with TypeScript.");
+
+// ──────────────────────────────────────
+// Cell 26 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q26 — Components, Directives, Services
+
+Answer:
+- Component: UI + behavior.
+- Directive: DOM behavior.
+- Service: shared logic.
+*/
+
+Console.WriteLine("Keep components thin; push logic to services.");
+
+// ──────────────────────────────────────
+// Cell 27 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q27 — Reactive vs Template-driven forms
+
+Answer:
+- Reactive: programmatic, great for complex forms.
+- Template-driven: quick for simple forms.
+*/
+
+Console.WriteLine("Prefer reactive for testability.");
+
+// ──────────────────────────────────────
+// Cell 28 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q28 — Observables & RxJS
+
+Answer:
+- Lazy streams. Use map, filter, switchMap. Unsubscribe to avoid leaks.
+*/
+
+Console.WriteLine("Learn common operators and error handling.");
+
+// ──────────────────────────────────────
+// Cell 29 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q29 — Binding types in Angular
+
+Answer:
+- {{ }} interpolation, [prop] property, (event) event, [(ngModel)] two-way.
+*/
+
+Console.WriteLine("Understand change detection interaction.");
+
+// ──────────────────────────────────────
+// Cell 30 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q30 — HttpClient requests
+
+Answer:
+- Use HttpClient with Observables. Handle errors with catchError.
+*/
+
+Console.WriteLine("Centralize API calls; implement retry/backoff.");
+
+// ──────────────────────────────────────
+// Cell 31 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q31 — Angular Change Detection
+
+Answer:
+- Default: checks whole tree.
+- OnPush: checks only on input change or events.
+*/
+
+Console.WriteLine("Use OnPush for pure components.");
+
+// ──────────────────────────────────────
+// Cell 32 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q32 — ngIf vs hidden
+
+Answer:
+- ngIf removes/creates DOM.
+- hidden toggles CSS visibility.
+*/
+
+Console.WriteLine("ngIf for conditional component creation.");
+
+// ──────────────────────────────────────
+// Cell 33 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q33 — Data between parent-child
+
+Answer:
+- @Input down, @Output up. Unrelated: shared service.
+*/
+
+Console.WriteLine("Use Observables in services for shared state.");
+
+// ──────────────────────────────────────
+// Cell 34 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q34 — State management (NgRx/Redux)
+
+Answer:
+- Use NgRx for complex state. Keep actions/reducers small.
+*/
+
+Console.WriteLine("Start with services + BehaviorSubject; move to NgRx when needed.");
+
+// ──────────────────────────────────────
+// Cell 35 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q35 — Lazy loading modules
+
+Answer:
+- Load modules only when route activated.
+*/
+
+Console.WriteLine("Improves initial bundle size.");
+
+// ──────────────────────────────────────
+// Cell 36 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q36 — Route Guards
+
+Answer:
+- CanActivate, CanDeactivate for auth & unsaved changes.
+*/
+
+Console.WriteLine("Protect routes and improve UX.");
+
+// ──────────────────────────────────────
+// Cell 37 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q37 — First non-repeating character
+
+Answer & Demo:
+*/
+
+string FindFirstNonRepeating(string s)
+{
+    var dict = new Dictionary<char, int>();
+    foreach (var c in s) dict[c] = dict.GetValueOrDefault(c) + 1;
+    foreach (var c in s) if (dict[c] == 1) return c.ToString();
+    return string.Empty;
+}
+Console.WriteLine(FindFirstNonRepeating("swiss"));
+
+// ──────────────────────────────────────
+// Cell 38 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q38 — Reverse a linked list (iterative)
+*/
+
+public class ListNode { public int Val; public ListNode Next; public ListNode(int v){Val=v;} }
+ListNode Reverse(ListNode head)
+{
+    ListNode prev = null, curr = head;
+    while (curr != null)
+    {
+        var next = curr.Next;
+        curr.Next = prev;
+        prev = curr;
+        curr = next;
+    }
+    return prev;
+}
+
+var n1 = new ListNode(1); n1.Next = new ListNode(2); n1.Next.Next = new ListNode(3);
+var r = Reverse(n1);
+while (r != null) { Console.Write(r.Val); r=r.Next; }
+
+// ──────────────────────────────────────
+// Cell 39 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q39 — Palindrome check
+*/
+
+bool IsPalindrome(string s) => s == new string(s.Reverse().ToArray());
+Console.WriteLine(IsPalindrome("racecar"));
+
+// ──────────────────────────────────────
+// Cell 40 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q40 — Dependency Injection example
+*/
+
+var services2 = new ServiceCollection();
+services2.AddTransient<IRepo, InMemoryRepo>();
+var provider2 = services2.BuildServiceProvider();
+var repo = provider2.GetRequiredService<IRepo>();
+repo.Add("hello");
+Console.WriteLine(string.Join(',', repo.GetAll()));
+
+public interface IRepo { void Add(string s); IEnumerable<string> GetAll(); }
+public class InMemoryRepo : IRepo { private readonly List<string> _d = new(); public void Add(string s) => _d.Add(s); public IEnumerable<string> GetAll() => _d; }
+
+// ──────────────────────────────────────
+// Cell 41 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q41 — Nth highest salary (SQL pattern)
+*/
+
+Console.WriteLine("Use window functions: DENSE_RANK() OVER (ORDER BY Salary DESC)");
+
+// ──────────────────────────────────────
+// Cell 42 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q42 — CRUD API in ASP.NET Core (concept)
+*/
+
+Console.WriteLine("Use controller with DTOs and a service layer.");
+
+// ──────────────────────────────────────
+// Cell 43 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q43 — Anagram check
+*/
+
+bool IsAnagram(string a, string b) => string.Concat(a.OrderBy(c => c)) == string.Concat(b.OrderBy(c => c));
+Console.WriteLine(IsAnagram("listen","silent"));
+
+// ──────────────────────────────────────
+// Cell 44 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q44 — Pagination in Angular (concept)
+*/
+
+Console.WriteLine("Server-side pagination for large datasets.");
+
+// ──────────────────────────────────────
+// Cell 45 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q45 — Monolithic vs Microservices
+*/
+
+Console.WriteLine("Monolith for small teams; microservices for independent scaling.");
+
+// ──────────────────────────────────────
+// Cell 46 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q46 — CQRS pattern
+*/
+
+Console.WriteLine("Separate read/write models when scalability differs.");
+
+// ──────────────────────────────────────
+// Cell 47 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q47 — Background jobs in ASP.NET Core
+*/
+
+Console.WriteLine("IHostedService, Hangfire, or Quartz.NET.");
+
+// ──────────────────────────────────────
+// Cell 48 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q48 — SOLID principles (summary)
+*/
+
+Console.WriteLine("Single responsibility, Open-closed, Liskov, Interface segregation, Dependency inversion.");
+
+// ──────────────────────────────────────
+// Cell 49 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q49 — Horizontal vs Vertical scaling
+*/
+
+Console.WriteLine("Horizontal: add replicas; Vertical: add CPU/RAM.");
+
+// ──────────────────────────────────────
+// Cell 50 of 60
+// ──────────────────────────────────────
+#!csharp
+/*
+Q50 — Securing APIs with OAuth2 & JWT
+*/
+
+Console.WriteLine("Use HTTPS, short-lived tokens, refresh tokens.");
+
+// ──────────────────────────────────────
+// Cell 51 of 60 – Final demo (reproduces original mono script)
+// ──────────────────────────────────────
+#!csharp
+/*
+Q51 — Clean Architecture + full demo
+*/
+
+var servicesFinal = new ServiceCollection();
+servicesFinal.AddLogging(b => b.AddConsole());
+
+var conn = new SqliteConnection("Data Source=:memory:");
+conn.Open();
+conn.Execute(@"
+    CREATE TABLE Employees(Id INTEGER PRIMARY KEY AUTOINCREMENT, Name TEXT, Role TEXT);
+    INSERT INTO Employees(Name, Role) VALUES('Mogakolodi','DevOps Engineer');
+    INSERT INTO Employees(Name, Role) VALUES('Alex','Fullstack Developer');
+");
+servicesFinal.AddSingleton(conn);
+servicesFinal.AddSingleton<EmployeeService>();
+servicesFinal.AddSingleton<EmployeeApi>();
+
+var provider = servicesFinal.BuildServiceProvider();
+var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("Demo");
+var api = provider.GetRequiredService<EmployeeApi>();
+
+logger.LogInformation("Host started!");
+logger.LogInformation("Initial Employees:");
+api.ListEmployees();
+
+logger.LogInformation("Adding Jane as SRE...");
+api.AddEmployee("Jane", "SRE");
+api.ListEmployees();
+
+logger.LogInformation("Updating Alex...");
+api.UpdateEmployee(2, "Alex", "Lead Fullstack Developer");
+api.ListEmployees();
+
+logger.LogInformation("Deleting Mogakolodi...");
+api.DeleteEmployee(1);
+api.ListEmployees();
+
+Console.WriteLine("Demo complete.");
+
+// ──────────────────────────────────────
+// DEVOPS SECTION STARTS HERE
+// ──────────────────────────────────────
+
+// ──────────────────────────────────────
+// Cell 52 of 60 – GitHub Actions CI/CD
+// ──────────────────────────────────────
+#!csharp
+/*
+Q52 — GitHub Actions CI/CD for .NET + Angular
+
+Answer:
+Automate build, test, Dockerize, push, deploy. Use matrix for multi-env.
+*/
+
+var workflow = """
+name: CI/CD
+
+on: [push, pull_request]
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: dotnet restore
+      - run: dotnet build --configuration Release
+      - run: dotnet test
+      - name: Docker Build
+        run: docker build -t fullstack-app .
+""";
+
+Console.WriteLine(workflow);
+Console.WriteLine("\nPipeline would pass.");
+
+// ──────────────────────────────────────
+// Cell 53 of 60 – Dockerfile for .NET API
+// ──────────────────────────────────────
+#!csharp
+/*
+Q53 — Dockerize .NET API
+
+Answer:
+Multi-stage Dockerfile -> small runtime image.
+*/
+
+var dockerfile = """
+# Build stage
+FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+WORKDIR /src
+COPY . .
+RUN dotnet restore
+RUN dotnet publish -c Release -o /app --no-restore
+
+# Runtime stage
+FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
+WORKDIR /app
+COPY --from=build /app ./
+ENTRYPOINT ["dotnet", "MyApi.dll"]
+""";
+
+Console.WriteLine(dockerfile);
+Console.WriteLine("\nImage ready for docker build.");
+
+// ──────────────────────────────────────
+// Cell 54 of 60 – Kubernetes Deployment YAML
+// ──────────────────────────────────────
+#!csharp
+/*
+Q54 — Kubernetes Deployment
+
+Answer:
+ReplicaSet, rolling updates, health probes.
+*/
+
+var k8s = """
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fullstack-api
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: fullstack-api
+  template:
+    metadata:
+      labels:
+        app: fullstack-api
+    spec:
+      containers:
+      - name: api
+        image: myregistry/fullstack-api:latest
+        ports:
+        - containerPort: 80
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 80
+          initialDelaySeconds: 5
+          periodSeconds: 10
+""";
+
+Console.WriteLine(k8s);
+Console.WriteLine("\nApply with: kubectl apply -f deployment.yaml");
+
+// ──────────────────────────────────────
+// Cell 55 of 60 – Health Checks in Minimal API
+// ──────────────────────────────────────
+#!csharp
+/*
+Q55 — Health Checks & Liveness
+
+Answer:
+Endpoint /health returns 200 when DB is reachable.
+*/
+
+var builder = WebApplication.CreateBuilder();
+builder.Services.AddHealthChecks()
+       .AddSqlite(conn);
+
+var app = builder.Build();
+app.MapHealthChecks("/health");
+Console.WriteLine("Health endpoint mapped to /health");
+
+// ──────────────────────────────────────
+// Cell 56 of 60 – Serilog + Seq
+// ──────────────────────────────────────
+#!csharp
+/*
+Q56 — Structured Logging with Serilog + Seq
+
+Answer:
+Enrich logs, sink to Seq for querying.
+*/
+
+var serilog = """
+Log.Logger = new LoggerConfiguration()
+    .MinimumLevel.Information()
+    .WriteTo.Console()
+    .WriteTo.Seq(\"http://seq:5341\")
+    .CreateLogger();
+""";
+
+Console.WriteLine(serilog);
+Console.WriteLine("\nLogs sent to Seq dashboard.");
+
+// ──────────────────────────────────────
+// Cell 57 of 60 – Prometheus Metrics
+// ──────────────────────────────────────
+#!csharp
+/*
+Q57 — Monitoring with Prometheus + Grafana
+
+Answer:
+Expose /metrics endpoint; scrape with Prometheus.
+*/
+
+var prom = """
+app.UseMetricServer();
+app.UseHttpMetrics();
+""";
+
+Console.WriteLine(prom);
+Console.WriteLine("\nMetrics available at /metrics");
+
+// ──────────────────────────────────────
+// Cell 58 of 60 – Feature Flags (LaunchDarkly simulation)
+// ──────────────────────────────────────
+#!csharp
+/*
+Q58 — Feature Flags
+
+Answer:
+Toggle features without redeploy.
+*/
+
+bool IsFeatureEnabled(string flag) => flag == "new-ui"; // simulated
+Console.WriteLine($"new-ui flag: {IsFeatureEnabled("new-ui")}");
+
+// ──────────────────────────────────────
+// Cell 59 of 60 – Terraform IaC (Azure example)
+// ──────────────────────────────────────
+#!csharp
+/*
+Q59 — Infrastructure as Code with Terraform
+
+Answer:
+Declarative resource definition.
+*/
+
+var tf = """
+provider \"azurerm\" { features {} }
+
+resource \"azurerm_resource_group\" \"rg\" {
+  name     = \"fullstack-rg\"
+  location = \"East US\"
+}
+""";
+
+Console.WriteLine(tf);
+Console.WriteLine("\nRun: terraform init && terraform apply");
+
+// ──────────────────────────────────────
+// Cell 60 of 60 – Blue-Green Deployment Script
+// ──────────────────────────────────────
+#!csharp
+/*
+Q60 — Blue-Green Deployment Strategy
+
+Answer:
+Route traffic to new version, verify, then switch.
+*/
+
+Console.WriteLine("1. Deploy v2 to blue environment");
+Console.WriteLine("2. Run smoke tests");
+Console.WriteLine("3. Switch load balancer to blue");
+Console.WriteLine("4. Keep green as rollback");
+
+// ──────────────────────────────────────
+// END OF NOTEBOOK
+// ──────────────────────────────────────
